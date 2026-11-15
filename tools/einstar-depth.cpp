@@ -2,7 +2,7 @@
 //
 //   einstar-depth CALIB FRAME_DIR FRAME_ID [OUT_PREFIX]
 //                 [--scale S] [--block B] [--uniqueness U] [--speckle-window W]
-//                 [--min-depth MM] [--max-depth MM] [--backend auto|cpu|metal]
+//                 [--min-depth MM] [--max-depth MM] [--single-pass] [--backend auto|cpu|metal] [--gpu]
 //
 // Reads frame_<id>_cam{0,1,2}.pgm (einstar-probe --out), prints depth
 // coverage and range, and writes OUT_PREFIX_depth.png (colour-mapped),
@@ -41,6 +41,8 @@ int main(int argc, char** argv) {
       }
       params.backend = *b;
     }
+    else if (a == "--single-pass") params.stretches = {1.0};
+    else if (a == "--gpu") params.gpu = true;
     else pos.push_back(a);
   }
   if (pos.size() < 3) {

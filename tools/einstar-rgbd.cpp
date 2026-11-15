@@ -4,11 +4,12 @@
 //   einstar-rgbd OUT_DIR --calib FILE --replay FRAME_DIR     einstar-probe / EINSTAR_RECORD_DIR captures
 //
 // Depth options (defaults as in DepthParams): --min-depth-mm N, --max-depth-mm N,
-// --scale S, --single-pass (match only at stretch 1) and --backend
+// --scale S, --single-pass (match only at stretch 1), --backend
 // auto|cpu|metal (the stereo matcher; auto is Metal on Apple silicon, and all
-// give the same depth). Matching dominates the cost and grows with the depth
-// window; on a memory-bound desktop (i7-4790K) 160-500 mm at scale 0.4 ran
-// ~5x faster than the defaults.
+// give the same depth) and --gpu (match on a CUDA GPU with libSGM; needs a
+// build with EINSTAR_WITH_CUDA). Matching dominates the cost and grows with
+// the depth window; on a memory-bound desktop (i7-4790K) 160-500 mm at scale
+// 0.4 ran ~5x faster than the defaults.
 //
 // Each frame set becomes OUT_DIR/c_NNNNN.png (colour, BGR) and
 // OUT_DIR/d_NNNNN.png (depth, uint16 in 0.1 mm, 0 = none), both at half
@@ -227,6 +228,7 @@ int main(int argc, char** argv) {
     else if (a == "--max-depth-mm" && i + 1 < argc) params.max_depth_mm = std::strtof(argv[++i], nullptr);
     else if (a == "--scale" && i + 1 < argc) params.scale = std::strtod(argv[++i], nullptr);
     else if (a == "--single-pass") params.stretches = {1.0};
+    else if (a == "--gpu") params.gpu = true;
     else if (out.empty() && a[0] != '-') out = a;
     else {
       std::fprintf(stderr, "unknown argument: %s\n", a.c_str());
@@ -236,7 +238,7 @@ int main(int argc, char** argv) {
   if (out.empty() || (!replay_dir.empty() && calib_path.empty())) {
     std::fprintf(stderr,
                  "usage: %s OUT_DIR [--calib FILE] [--seconds N] | OUT_DIR --calib FILE --replay FRAME_DIR\n"
-                 "       depth: [--min-depth-mm N] [--max-depth-mm N] [--scale S] [--single-pass] [--backend B]\n",
+                 "       depth: [--min-depth-mm N] [--max-depth-mm N] [--scale S] [--single-pass] [--backend B] [--gpu]\n",
                  argv[0]);
     return 2;
   }
@@ -247,6 +249,10 @@ int main(int argc, char** argv) {
   }
   if (!backend_available(params.backend)) {
     std::fprintf(stderr, "--backend %s: not available in this build or on this machine\n", to_string(params.backend));
+    return 2;
+  }
+  if (params.gpu && !gpu_matching_available()) {
+    std::fprintf(stderr, "--gpu: this build has no GPU matching (configure with -DEINSTAR_WITH_CUDA=ON)\n");
     return 2;
   }
   std::signal(SIGINT, [](int) { g_stop = true; });

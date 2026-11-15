@@ -9,6 +9,7 @@
 #include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
 
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -16,6 +17,10 @@
 #include "einstar/calibration.hpp"
 
 namespace einstar {
+
+namespace detail {
+class GpuMatcher;
+}
 
 // OpenCV forms of a camera's intrinsics (CV_64F, 3x3 and 1x5).
 cv::Mat camera_matrix(const CameraIntrinsics& in);
@@ -86,7 +91,17 @@ struct DepthParams {
   // Metal matched one stretch of a real frame at scale 0.5 in ~35 ms against
   // ~65 ms on the CPU (Apple M5 Pro).
   MatchBackend backend = MatchBackend::Auto;
+  // Match on a CUDA GPU with libSGM instead of SGBM (needs a build with
+  // EINSTAR_WITH_CUDA; see gpu_matching_available()). libSGM compares 9x7
+  // census transforms, so its smoothness penalties are in census bits, not
+  // SGBM's intensity units; uniqueness and speckle filtering carry over.
+  bool gpu = false;
+  int gpu_p1 = 8;
+  int gpu_p2 = 80;
 };
+
+// Whether this build can match on the GPU (DepthParams::gpu).
+bool gpu_matching_available();
 
 class StereoDepth {
  public:
@@ -135,6 +150,7 @@ class StereoDepth {
   cv::Mat K_l_, D_l_, R1_, P1_, K_r_, D_r_, R2_, P2_;  // full-resolution rectification, for marker points
   cv::Matx33d R_rect_to_color_;
   cv::Vec3d T_rect_to_color_;
+  std::shared_ptr<detail::GpuMatcher> gpu_;  // set when params.gpu
 };
 
 }  // namespace einstar

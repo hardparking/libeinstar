@@ -15,7 +15,19 @@
 #include <utility>
 #include <vector>
 
+#ifdef EINSTAR_WITH_CUDA
+#include "depth_gpu.hpp"
+#endif
+
 namespace einstar {
+
+bool gpu_matching_available() {
+#ifdef EINSTAR_WITH_CUDA
+  return true;
+#else
+  return false;
+#endif
+}
 
 cv::Mat camera_matrix(const CameraIntrinsics& in) {
   return cv::Mat(cv::Matx33d(in.fx, 0, in.cx, 0, in.fy, in.cy, 0, 0, 1));
@@ -158,6 +170,13 @@ StereoDepth::StereoDepth(const CameraModel& model, cv::Size size, DepthParams pa
     : size_(size), params_(params) {
   if (!backend_available(params.backend))
     throw std::invalid_argument(std::string("stereo matching backend not available: ") + to_string(params.backend));
+  if (params.gpu) {
+#ifdef EINSTAR_WITH_CUDA
+    gpu_ = std::make_shared<detail::GpuMatcher>();
+#else
+    throw std::invalid_argument("DepthParams::gpu needs a build with EINSTAR_WITH_CUDA");
+#endif
+  }
   // Pick the geometric left IR camera: OpenCV's horizontal rectification
   // expects the second camera at negative x in the first camera's frame.
   const bool swap = model.relative(kIrLeftCamera, kIrRightCamera).T[0] > 0;
@@ -257,7 +276,11 @@ cv::Mat StereoDepth::disparity(const cv::Mat& lr, const cv::Mat& rr) const {
     // Column u matching right column ur sits at k*ur in the stretched image,
     // so the search runs over u - k*ur = (1 - k)*u + k*d for d in the window.
     const auto [min_k, num_k] = stretch_window(k, last_u, min_disp_, num_disp_);
+#ifdef EINSTAR_WITH_CUDA
+    const cv::Mat dk = gpu_ ? gpu_->match(le, rk, min_k, num_k, params_) : match(le, rk, min_k, num_k, params_);
+#else
     const cv::Mat dk = match(le, rk, min_k, num_k, params_);
+#endif
     // Keep a match only where earlier stretches found nothing, both pixels
     // sample inside their source images, and the depth is in range.
     for (int v = 0; v < d.rows; ++v) {
