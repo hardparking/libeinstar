@@ -115,9 +115,15 @@ def read_markers(depth_path):
     return np.loadtxt(path, ndmin=2) / 1000.0
 
 
-def rigid_fit(src, dst):
-    """Least-squares rotation and translation mapping src onto dst (Kabsch), as a 4x4."""
+def rigid_fit(src, dst, min_spread=0.002):
+    """Least-squares rotation and translation mapping src onto dst (Kabsch), as a 4x4.
+
+    None when src lies within min_spread (RMS, metres) of a line: the roll
+    about that line is then unconstrained."""
     cs, cd = src.mean(0), dst.mean(0)
+    spread = np.linalg.svd(src - cs, compute_uv=False)
+    if len(src) < 3 or spread[1] / np.sqrt(len(src)) < min_spread:
+        return None
     u, _, vt = np.linalg.svd((src - cs).T @ (dst - cd))
     s = np.diag([1, 1, np.sign(np.linalg.det(vt.T @ u.T))])
     r = vt.T @ s @ u.T
@@ -159,17 +165,22 @@ class MarkerMap:
         pose = guess
         for _ in range(3):
             world = markers @ pose[:3, :3].T + pose[:3, 3]
-            # only markers seen in several frames: one-off detections are mostly glints
+            # once any map marker has been seen in 3 frames, match only those:
+            # one-off detections are mostly glints (the first frames use all)
             j = self._match(world, min_count=3 if self.counts.size and self.counts.max() >= 3 else 0)
             ok = j >= 0
             if ok.sum() < self.min_markers:
                 return None
             pose = rigid_fit(markers[ok], self.points[j[ok]])
+            if pose is None:
+                return None
             res = np.linalg.norm(markers[ok] @ pose[:3, :3].T + pose[:3, 3] - self.points[j[ok]], axis=1)
             if res.max() > 2 * self.max_rms and ok.sum() > self.min_markers:
                 bad = np.where(ok)[0][res.argmax()]  # drop the worst match and refit
                 ok[bad] = False
                 pose = rigid_fit(markers[ok], self.points[j[ok]])
+                if pose is None:
+                    return None
                 res = np.linalg.norm(markers[ok] @ pose[:3, :3].T + pose[:3, 3] - self.points[j[ok]], axis=1)
         return pose if np.sqrt((res ** 2).mean()) <= self.max_rms else None
 
@@ -197,6 +208,8 @@ class MarkerMap:
             ok = (np.abs(dm[l] - df[b, c]) < tol) & (np.abs(dm[k] - df[c, a]) < tol)
             for i, m in zip(*np.nonzero(ok)):
                 t = rigid_fit(markers[[a, b, c]], known[[k[i], l[i], m]])
+                if t is None:
+                    continue
                 world = markers @ t[:3, :3].T + t[:3, 3]
                 inl = (np.linalg.norm(world[:, None] - known[None], axis=2).min(1) < self.match_radius).sum()
                 if inl >= min_inliers:
