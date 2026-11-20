@@ -18,7 +18,7 @@
 // OUT_DIR/d_NNNNN.png (depth, uint16 in 0.1 mm, 0 = none), both at half
 // resolution (640x512) in the undistorted colour camera, upright.
 // OUT_DIR/m_NNNNN.txt lists retro-reflective markers, one "x y z" (mm) per
-// line in the same upright camera frame. OUT_DIR/intrinsics.txt holds "fx fy cx cy width height" for those images
+// line in the same upright camera frame (not with --no-markers). OUT_DIR/intrinsics.txt holds "fx fy cx cy width height" for those images
 // and is written first; OUT_DIR/done is written last. Live frames appear
 // while scanning (the depth image is renamed into place last), so a reader
 // can follow the directory. Live mode reads the calibration from the scanner
@@ -64,7 +64,8 @@ struct FrameSet {
 
 class Writer {
  public:
-  Writer(fs::path dir, const StereoDepth& depth) : dir_(std::move(dir)), depth_(depth) {
+  Writer(fs::path dir, const StereoDepth& depth, bool markers)
+      : dir_(std::move(dir)), depth_(depth), markers_(markers) {
     // Output is upright: the calibration frame is upside down relative to
     // the scanner's natural orientation, so the principal point mirrors.
     const cv::Mat& K = depth.color_K();
@@ -94,10 +95,11 @@ class Writer {
     cv::imwrite((dir_ / name).string(), c);
     // Markers in the same upright camera frame as the images (the 180 degree
     // turn negates x and y), written before the depth image completes the set.
-    std::snprintf(name, sizeof name, "m_%05d.txt", n_);
-    std::ofstream markers(dir_ / name);
-    for (const auto& p : depth_.markers_in_color(left, right)) markers << -p.x << ' ' << -p.y << ' ' << p.z << '\n';
-    markers.close();
+    if (markers_) {
+      std::snprintf(name, sizeof name, "m_%05d.txt", n_);
+      std::ofstream markers(dir_ / name);
+      for (const auto& p : depth_.markers_in_color(left, right)) markers << -p.x << ' ' << -p.y << ' ' << p.z << '\n';
+    }
     std::snprintf(name, sizeof name, "d_%05d.png", n_);
     const fs::path tmp = dir_ / ".d_tmp.png";
     cv::imwrite(tmp.string(), d);
@@ -112,6 +114,7 @@ class Writer {
  private:
   fs::path dir_;
   const StereoDepth& depth_;
+  bool markers_;
   int n_ = 0;
 };
 
@@ -215,6 +218,7 @@ int main(int argc, char** argv) {
   int seconds = 0;
   DepthParams params;
   ScanSettings settings;
+  bool markers = true;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--calib" && i + 1 < argc) calib_path = argv[++i];
@@ -229,6 +233,7 @@ int main(int argc, char** argv) {
       params.backend = *b;
     }
     else if (a == "--exstar-lighting") settings = ScanSettings::exstar_v210();
+    else if (a == "--no-markers") markers = false;
     else if (a == "--min-depth-mm" && i + 1 < argc) params.min_depth_mm = std::strtof(argv[++i], nullptr);
     else if (a == "--max-depth-mm" && i + 1 < argc) params.max_depth_mm = std::strtof(argv[++i], nullptr);
     else if (a == "--scale" && i + 1 < argc) params.scale = std::strtod(argv[++i], nullptr);
@@ -249,7 +254,7 @@ int main(int argc, char** argv) {
   }
   if (out.empty() || (!replay_dir.empty() && calib_path.empty())) {
     std::fprintf(stderr,
-                 "usage: %s OUT_DIR [--calib FILE] [--seconds N] [--exstar-lighting] | OUT_DIR --calib FILE --replay FRAME_DIR\n"
+                 "usage: %s OUT_DIR [--calib FILE] [--seconds N] [--exstar-lighting] [--no-markers] | OUT_DIR --calib FILE --replay FRAME_DIR\n"
                  "       depth: [--min-depth-mm N] [--max-depth-mm N] [--scale S] [--single-pass] [--backend B]\n",
                  argv[0]);
     return 2;
@@ -309,7 +314,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "depth: %s\n", e.what());
     return 2;
   }
-  Writer writer(out, *depth);
+  Writer writer(out, *depth, markers);
   const int rc = dev ? live(*dev, writer, settings, seconds) : replay(writer, replay_dir);
   writer.finish();
   std::printf("wrote %d frames to %s\n", writer.count(), out.c_str());
