@@ -33,20 +33,34 @@ struct DeviceInfo {
   bool looks_like_einstar = false;  // product string "SHINING-CAM" (observed) or "EINSCAN10*"
 };
 
-// Lighting and exposure for scanning. Defaults are values EXStar used while
-// scanning (observed in its logs) and light the IR speckle on hardware.
+// Lighting, exposure and trigger ratio for scanning: Device::apply() sets
+// the lighting and exposure, Device::start_scanning(settings) the ratio.
+// Defaults are values EXStar used while scanning (observed in its logs) and
+// light the IR speckle on hardware.
 struct ScanSettings {
   // Route 0 = IR flood LED, route 1 = visible white LED, laser = IR speckle
-  // projector (measured). Values and the 3:1 trigger ratio follow EXStar's
-  // logs on a V2.10 unit (it adapts route 0 between 3000 and 10000).
-  std::uint16_t strobe_route0 = 3000;
-  std::uint16_t strobe_route1 = 400;
-  std::uint8_t laser_percent = 60;
+  // projector (measured).
+  std::uint16_t strobe_route0 = 1000;
+  std::uint16_t strobe_route1 = 300;
+  std::uint8_t laser_percent = 100;
   std::uint32_t ir_exposure_us = 4000;
   std::uint16_t ir_gain = 105;
   std::uint32_t color_exposure_us = 5000;
   std::uint16_t color_gain = 180;
-  unsigned mono_triggers = 3, rgb_triggers = 1;  // per trigger cycle, passed to start_scanning
+  unsigned mono_triggers = 1, rgb_triggers = 1;  // IR and colour frames per trigger cycle
+
+  // EXStar's values on a firmware V2.10 unit (docs/PROTOCOL.md): route 0
+  // 3000 (EXStar adapts it up to 10000), route 1 400, laser 60 % and three
+  // IR frames per colour frame. Not yet compared with the defaults for
+  // depth quality; the dimmer speckle may cost stereo matching contrast.
+  static ScanSettings exstar_v210() {
+    ScanSettings s;
+    s.strobe_route0 = 3000;
+    s.strobe_route1 = 400;
+    s.laser_percent = 60;
+    s.mono_triggers = 3;
+    return s;
+  }
 };
 
 struct OpenOptions {
@@ -111,6 +125,8 @@ class Device {
   // Scan start: `mono` IR and `rgb` colour frames per trigger cycle (opcode
   // 0x41), period 90000 (likely microseconds, ~11 Hz). Requires allow_writes.
   Status start_scanning(std::uint32_t trigger_period = 90000, unsigned mono = 1, unsigned rgb = 1);
+  // Scan start with the settings' trigger ratio, after apply(settings).
+  Status start_scanning(const ScanSettings& settings, std::uint32_t trigger_period = 90000);
   Status stop_scanning();
   // Exposure, gain and lighting for all cameras; lights_off() sets the
   // strobe routes and laser back to 0.

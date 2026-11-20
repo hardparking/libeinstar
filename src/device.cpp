@@ -454,6 +454,10 @@ Status Device::start_scanning(std::uint32_t trigger_period, unsigned mono, unsig
   return set_trigger_period(trigger_period);
 }
 
+Status Device::start_scanning(const ScanSettings& settings, std::uint32_t trigger_period) {
+  return start_scanning(trigger_period, settings.mono_triggers, settings.rgb_triggers);
+}
+
 Status Device::stop_scanning() { return set_trigger_counts(0, 0); }
 
 Status Device::apply(const ScanSettings& s) {

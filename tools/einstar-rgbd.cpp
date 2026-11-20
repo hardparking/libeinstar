@@ -3,6 +3,9 @@
 //   einstar-rgbd OUT_DIR [--calib FILE] [--seconds N]        live from the scanner
 //   einstar-rgbd OUT_DIR --calib FILE --replay FRAME_DIR     einstar-probe / EINSTAR_RECORD_DIR captures
 //
+// Live scans use ScanSettings' defaults, or with --exstar-lighting EXStar's
+// lighting and 3:1 trigger ratio from a V2.10 unit (ScanSettings::exstar_v210).
+//
 // Depth options (defaults as in DepthParams): --min-depth-mm N, --max-depth-mm N,
 // --scale S, --single-pass (match only at stretch 1), --backend
 // auto|cpu|metal (the stereo matcher; auto is Metal on Apple silicon, and all
@@ -136,7 +139,7 @@ int replay(Writer& writer, const std::string& dir) {
   return 0;
 }
 
-int live(Device& dev, Writer& writer, int seconds) {
+int live(Device& dev, Writer& writer, const ScanSettings& settings, int seconds) {
   std::mutex m;
   std::condition_variable ready_cv;
   std::map<std::uint32_t, FrameSet> pending;
@@ -170,18 +173,18 @@ int live(Device& dev, Writer& writer, int seconds) {
     std::fprintf(stderr, "stream failed: %s\n", s.error().message.c_str());
     return 1;
   }
-  if (auto st = dev.apply(ScanSettings{}); !st) {
+  if (auto st = dev.apply(settings); !st) {
     std::fprintf(stderr, "scan settings failed: %s\n", st.error().message.c_str());
     dev.stop_stream();
     return 1;
   }
-  if (auto st = dev.start_scanning(90000, ScanSettings{}.mono_triggers, ScanSettings{}.rgb_triggers); !st) {
+  if (auto st = dev.start_scanning(settings); !st) {
     std::fprintf(stderr, "start scanning failed: %s\n", st.error().message.c_str());
     dev.stop_stream();
     return 1;
   }
   const AutoExposure ae;
-  std::uint32_t exposure = ScanSettings{}.ir_exposure_us;
+  std::uint32_t exposure = settings.ir_exposure_us;
   const auto start = std::chrono::steady_clock::now();
   while (!g_stop && (seconds <= 0 || std::chrono::steady_clock::now() - start < std::chrono::seconds(seconds))) {
     FrameSet set;
@@ -211,6 +214,7 @@ int main(int argc, char** argv) {
   std::string out, calib_path, replay_dir;
   int seconds = 0;
   DepthParams params;
+  ScanSettings settings;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--calib" && i + 1 < argc) calib_path = argv[++i];
@@ -224,6 +228,7 @@ int main(int argc, char** argv) {
       }
       params.backend = *b;
     }
+    else if (a == "--exstar-lighting") settings = ScanSettings::exstar_v210();
     else if (a == "--min-depth-mm" && i + 1 < argc) params.min_depth_mm = std::strtof(argv[++i], nullptr);
     else if (a == "--max-depth-mm" && i + 1 < argc) params.max_depth_mm = std::strtof(argv[++i], nullptr);
     else if (a == "--scale" && i + 1 < argc) params.scale = std::strtod(argv[++i], nullptr);
@@ -237,7 +242,7 @@ int main(int argc, char** argv) {
   }
   if (out.empty() || (!replay_dir.empty() && calib_path.empty())) {
     std::fprintf(stderr,
-                 "usage: %s OUT_DIR [--calib FILE] [--seconds N] | OUT_DIR --calib FILE --replay FRAME_DIR\n"
+                 "usage: %s OUT_DIR [--calib FILE] [--seconds N] [--exstar-lighting] | OUT_DIR --calib FILE --replay FRAME_DIR\n"
                  "       depth: [--min-depth-mm N] [--max-depth-mm N] [--scale S] [--single-pass] [--backend B] [--gpu]\n",
                  argv[0]);
     return 2;
@@ -302,7 +307,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   Writer writer(out, *depth);
-  const int rc = dev ? live(*dev, writer, seconds) : replay(writer, replay_dir);
+  const int rc = dev ? live(*dev, writer, settings, seconds) : replay(writer, replay_dir);
   writer.finish();
   std::printf("wrote %d frames to %s\n", writer.count(), out.c_str());
   return rc;
