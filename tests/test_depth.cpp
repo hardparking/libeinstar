@@ -304,11 +304,11 @@ int main() {
     if (sa.num_disparities() <= 1024 || !rejected) { std::printf("FAIL wide window not rejected for metal\n"); ++failures; }
     if (differ) { std::printf("FAIL wide window auto != cpu\n"); ++failures; }
   }
-  // The same planes matched on the GPU (CUDA builds only), held to the same
-  // limits.
-  if (gpu_matching_available()) {
+  // The same planes matched with libSGM (CUDA builds with a GPU), held to
+  // the same limits.
+  if (backend_available(MatchBackend::Cuda)) {
     DepthParams gp;
-    gp.gpu = true;
+    gp.backend = MatchBackend::Cuda;
     const StereoDepth gsd(m, {W, H}, gp);
     const cv::Mat gdepth = gsd.depth_in_color(left, right);
     std::vector<float> gvals;
@@ -322,10 +322,10 @@ int main() {
     const auto [scov, serr] = slanted_stats(
         gsd.depth_in_color(render_slanted(texture, 0, z, slope, texel), render_slanted(texture, -baseline, z, slope, texel)),
         z, slope, W / 2, W - 16);
-    std::printf("gpu: coverage %.1f%%, median depth %.2f mm; slanted plane coverage %.1f%%, median |error| %.2f mm\n",
+    std::printf("cuda: coverage %.1f%%, median depth %.2f mm; slanted plane coverage %.1f%%, median |error| %.2f mm\n",
                 gcov * 100, gmed, scov * 100, serr);
-    if (gcov < 0.8 || std::abs(gmed - z) > 1.0) { std::printf("FAIL gpu plane\n"); ++failures; }
-    if (scov < 0.85 || serr > 1.0) { std::printf("FAIL gpu slanted plane\n"); ++failures; }
+    if (gcov < 0.8 || std::abs(gmed - z) > 1.0) { std::printf("FAIL cuda plane\n"); ++failures; }
+    if (scov < 0.85 || serr > 1.0) { std::printf("FAIL cuda slanted plane\n"); ++failures; }
   }
   if (const char* path = std::getenv("EINSTAR_CAMERA_MODEL")) failures += real_calibration_case(path, texture);
   std::printf(failures ? "FAIL\n" : "PASS\n");

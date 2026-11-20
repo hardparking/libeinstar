@@ -19,7 +19,7 @@
 namespace einstar {
 
 namespace detail {
-class GpuMatcher;
+class WindowMatcher;
 }
 
 // OpenCV forms of a camera's intrinsics (CV_64F, 3x3 and 1x5).
@@ -34,19 +34,22 @@ cv::Mat to_calibration_orientation(const cv::Mat& image, unsigned stream_camera)
 // -> BGR in calibration orientation.
 cv::Mat color_in_calibration_orientation(const cv::Mat& raw_bayer);
 
-// Stereo matcher behind StereoDepth. Metal (Apple GPUs) reproduces the CPU
-// matcher (OpenCV's StereoSGBM) bit for bit, so depth does not depend on
-// the choice. Auto picks Metal when available, else Cpu; it uses the CPU
-// for windows Metal does not support (over 1024 disparities) and for good
-// after a Metal failure.
-enum class MatchBackend { Auto, Cpu, Metal };
+// Stereo matcher behind StereoDepth. Cpu is OpenCV's StereoSGBM. Metal
+// (Apple GPUs) reproduces it bit for bit. Cuda matches on an NVIDIA GPU with
+// libSGM (builds with EINSTAR_WITH_CUDA); it compares census transforms
+// instead of intensities, so its depth differs slightly from Cpu's and it
+// has its own penalties (DepthParams::cuda_p1, cuda_p2). Auto picks Metal
+// when available, else Cpu; it uses the CPU for windows Metal does not
+// support (over 1024 disparities) and for good after a Metal failure. It
+// never switches to a matcher whose depth differs, so Cuda must be asked for.
+enum class MatchBackend { Auto, Cpu, Metal, Cuda };
 
 // Whether a backend can run here: built in and, for GPUs, a device present.
 // Auto and Cpu always can.
 bool backend_available(MatchBackend backend);
 // The concrete backends (not Auto) that can run here, Cpu first.
 std::vector<MatchBackend> available_backends();
-// "auto", "cpu", "metal", and back.
+// "auto", "cpu", "metal", "cuda", and back.
 const char* to_string(MatchBackend backend);
 std::optional<MatchBackend> parse_match_backend(std::string_view name);
 
@@ -91,17 +94,12 @@ struct DepthParams {
   // Metal matched one stretch of a real frame at scale 0.5 in ~35 ms against
   // ~65 ms on the CPU (Apple M5 Pro).
   MatchBackend backend = MatchBackend::Auto;
-  // Match on a CUDA GPU with libSGM instead of SGBM (needs a build with
-  // EINSTAR_WITH_CUDA; see gpu_matching_available()). libSGM compares 9x7
-  // census transforms, so its smoothness penalties are in census bits, not
-  // SGBM's intensity units; uniqueness and speckle filtering carry over.
-  bool gpu = false;
-  int gpu_p1 = 8;
-  int gpu_p2 = 80;
+  // Smoothness penalties for MatchBackend::Cuda. libSGM compares 9x7 census
+  // transforms, so these are in census bits, not SGBM's intensity units;
+  // uniqueness and speckle filtering carry over from the fields above.
+  int cuda_p1 = 8;
+  int cuda_p2 = 80;
 };
-
-// Whether this build can match on the GPU (DepthParams::gpu).
-bool gpu_matching_available();
 
 class StereoDepth {
  public:
@@ -150,7 +148,7 @@ class StereoDepth {
   cv::Mat K_l_, D_l_, R1_, P1_, K_r_, D_r_, R2_, P2_;  // full-resolution rectification, for marker points
   cv::Matx33d R_rect_to_color_;
   cv::Vec3d T_rect_to_color_;
-  std::shared_ptr<detail::GpuMatcher> gpu_;  // set when params.gpu
+  std::shared_ptr<detail::WindowMatcher> tiled_;  // GPU matcher with a bounded window (Cuda)
 };
 
 }  // namespace einstar
