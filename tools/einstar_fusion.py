@@ -34,6 +34,12 @@ circle around the object gives the turntable's axis, and only depth near
 the axis and above the turntable is fused. That needs the whole scan, so it
 does not work with --follow.
 
+Before the mesh is written, connected parts with fewer triangles than
+--min-part times the largest part's are removed: stray depth (glints, edges,
+a hand) fuses into small floating pieces. The default is 0.05 with
+--turntable, where everything but the object is noise, and 0.01 otherwise;
+--min-part 0 keeps every part.
+
 With --follow the script processes frames as `einstar-rgbd FRAME_DIR` writes
 them and shows a preview: the colour view with the distance to the surface
 and the tracking state, next to the model so far seen from the scanner.
@@ -349,6 +355,10 @@ def main():
     args = ap.parse_args()
     if args.turntable and (args.follow or args.no_markers):
         sys.exit('--turntable needs markers and the whole scan: it cannot be used with --follow or --no-markers')
+    if args.min_part is None:
+        args.min_part = 0.05 if args.turntable else 0.01
+    elif not 0 <= args.min_part < 1:
+        ap.error('--min-part is a share of the largest part, from 0 up to but not including 1')
 
     frame_dir = args.frame_dir
     out = args.out or os.path.join(frame_dir, 'scan')
@@ -536,7 +546,7 @@ def main():
             poses.append(pose)
         print(f'loop closure: {len(kf_poses)} keyframes, {loops} extra links ({time.time() - t1:.0f} s)')
     mesh = model.voxel_grid.extract_triangle_mesh().to_legacy()
-    dropped = drop_small_parts(mesh, args.min_part if args.min_part is not None else 0.05 if args.turntable else 0.01)
+    dropped = drop_small_parts(mesh, args.min_part)
     if dropped:
         print(f'dropped {dropped} small parts of the mesh')
     o3d.io.write_triangle_mesh(out + '_mesh.ply', mesh)
@@ -616,7 +626,7 @@ def fuse_turntable(args, frame_dir, out, max_depth, model, frame, cloud, intrins
         poses.append(p)
         fused += 1
     mesh = model.voxel_grid.extract_triangle_mesh().to_legacy()
-    dropped = drop_small_parts(mesh, args.min_part if args.min_part is not None else 0.05 if args.turntable else 0.01)
+    dropped = drop_small_parts(mesh, args.min_part)
     if dropped:
         print(f'dropped {dropped} small parts of the mesh')
     o3d.io.write_triangle_mesh(out + '_mesh.ply', mesh)
