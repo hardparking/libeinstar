@@ -9,11 +9,13 @@
 //                                      stop it afterwards (volatile settings only)
 //   einstar-probe --raw GROUP OPCODE [PAYLOAD_HEX]
 //                                      send one read-only command, hex-dump the reply
-//   with --scan: EXStar's scan lighting/exposure is applied (ScanSettings) and
+//   with --scan: EXStar's scan lighting/exposure is applied (ScanSettings, or
+//                ScanSettings::exstar_v210 with --exstar-lighting) and
 //                lighting is switched off afterwards; override with
 //                --strobe ROUTE:LUM  --laser PCT  --exposure CAM:US  --gain CAM:G
 //                (repeatable), or --no-lights to leave lighting untouched;
-//                IR auto-exposure runs unless --fixed-exposure
+//                IR auto-exposure runs unless --fixed-exposure;
+//                --triggers MONO:RGB sets IR/colour frames per trigger cycle
 //   --mask                             XOR-mask commands (unverified requirement)
 //
 // Without --scan nothing changes device state. --scan sends exactly EXStar's
@@ -64,6 +66,8 @@ int main(int argc, char** argv) {
   int raw_group = -1, raw_opcode = -1;
   std::vector<std::pair<unsigned, unsigned>> strobes, exposures, gains;
   int laser = -1;
+  ScanSettings settings;
+  std::pair<int, int> triggers{-1, -1};  // --triggers, else from settings
   bool lights = true;
   bool auto_exposure = true;
   auto pair_arg = [](const char* a) {
@@ -83,6 +87,11 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--exposure") && i + 1 < argc) exposures.push_back(pair_arg(argv[++i]));
     else if (!std::strcmp(argv[i], "--gain") && i + 1 < argc) gains.push_back(pair_arg(argv[++i]));
     else if (!std::strcmp(argv[i], "--laser") && i + 1 < argc) laser = std::atoi(argv[++i]);
+    else if (!std::strcmp(argv[i], "--triggers") && i + 1 < argc) {
+      const auto [mono, rgb] = pair_arg(argv[++i]);
+      triggers = {static_cast<int>(mono), static_cast<int>(rgb)};
+    }
+    else if (!std::strcmp(argv[i], "--exstar-lighting")) settings = ScanSettings::exstar_v210();
     else if (!std::strcmp(argv[i], "--no-lights")) lights = false;
     else if (!std::strcmp(argv[i], "--fixed-exposure")) auto_exposure = false;
     else if (!std::strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = std::atoi(argv[++i]);
@@ -185,7 +194,7 @@ int main(int argc, char** argv) {
     std::uint32_t epoch = 0, last_id = 0;
     bool first_frame = true;
     // The callback proposes IR exposures; the main loop sends them.
-    std::atomic<std::uint32_t> ir_exposure{ScanSettings{}.ir_exposure_us}, wanted_exposure{0};
+    std::atomic<std::uint32_t> ir_exposure{settings.ir_exposure_us}, wanted_exposure{0};
     const AutoExposure ae;
     // Latest IR image per camera; both views of a frame set judge the shared exposure together.
     std::vector<std::uint8_t> last_ir[2];
@@ -222,7 +231,8 @@ int main(int argc, char** argv) {
     auto check = [](const char* what, const Status& st) {
       if (!st) std::fprintf(stderr, "%s failed: %s\n", what, st.error().message.c_str());
     };
-    if (scan && lights) check("scan settings", d.apply(ScanSettings{}));
+    if (triggers.first >= 0) settings.mono_triggers = triggers.first, settings.rgb_triggers = triggers.second;
+    if (scan && lights) check("scan settings", d.apply(settings));
     if (scan) {
       for (auto [cam, us] : exposures) check("exposure", d.set_exposure_us(cam, us));
       for (auto [cam, g] : gains) check("gain", d.set_gain(cam, static_cast<std::uint16_t>(g)));
@@ -231,7 +241,7 @@ int main(int argc, char** argv) {
       if (laser >= 0) check("laser", d.set_laser_brightness(static_cast<std::uint8_t>(laser)));
     }
     if (scan) {
-      if (auto st = d.start_scanning(); !st) {
+      if (auto st = d.start_scanning(settings); !st) {
         std::fprintf(stderr, "start scanning failed: %s\n", st.error().message.c_str());
         d.stop_stream();
         return 1;

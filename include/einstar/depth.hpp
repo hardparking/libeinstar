@@ -9,6 +9,7 @@
 #include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
 
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -16,6 +17,10 @@
 #include "einstar/calibration.hpp"
 
 namespace einstar {
+
+namespace detail {
+class WindowMatcher;
+}
 
 // OpenCV forms of a camera's intrinsics (CV_64F, 3x3 and 1x5).
 cv::Mat camera_matrix(const CameraIntrinsics& in);
@@ -29,19 +34,22 @@ cv::Mat to_calibration_orientation(const cv::Mat& image, unsigned stream_camera)
 // -> BGR in calibration orientation.
 cv::Mat color_in_calibration_orientation(const cv::Mat& raw_bayer);
 
-// Stereo matcher behind StereoDepth. Metal (Apple GPUs) reproduces the CPU
-// matcher (OpenCV's StereoSGBM) bit for bit, so depth does not depend on
-// the choice. Auto picks Metal when available, else Cpu; it uses the CPU
-// for windows Metal does not support (over 1024 disparities) and for good
-// after a Metal failure.
-enum class MatchBackend { Auto, Cpu, Metal };
+// Stereo matcher behind StereoDepth. Cpu is OpenCV's StereoSGBM. Metal
+// (Apple GPUs) reproduces it bit for bit. Cuda matches on an NVIDIA GPU with
+// libSGM (builds with EINSTAR_WITH_CUDA); it compares census transforms
+// instead of intensities, so its depth differs slightly from Cpu's and it
+// has its own penalties (DepthParams::cuda_p1, cuda_p2). Auto picks Metal
+// when available, else Cpu; it uses the CPU for windows Metal does not
+// support (over 1024 disparities) and for good after a Metal failure. It
+// never switches to a matcher whose depth differs, so Cuda must be asked for.
+enum class MatchBackend { Auto, Cpu, Metal, Cuda };
 
 // Whether a backend can run here: built in and, for GPUs, a device present.
 // Auto and Cpu always can.
 bool backend_available(MatchBackend backend);
 // The concrete backends (not Auto) that can run here, Cpu first.
 std::vector<MatchBackend> available_backends();
-// "auto", "cpu", "metal", and back.
+// "auto", "cpu", "metal", "cuda", and back.
 const char* to_string(MatchBackend backend);
 std::optional<MatchBackend> parse_match_backend(std::string_view name);
 
@@ -86,6 +94,11 @@ struct DepthParams {
   // Metal matched one stretch of a real frame at scale 0.5 in ~35 ms against
   // ~65 ms on the CPU (Apple M5 Pro).
   MatchBackend backend = MatchBackend::Auto;
+  // Smoothness penalties for MatchBackend::Cuda. libSGM compares 9x7 census
+  // transforms, so these are in census bits, not SGBM's intensity units;
+  // uniqueness and speckle filtering carry over from the fields above.
+  int cuda_p1 = 8;
+  int cuda_p2 = 80;
 };
 
 class StereoDepth {
@@ -118,6 +131,10 @@ class StereoDepth {
   // from the images of calibration cameras kIrLeftCamera and kIrRightCamera.
   cv::Mat depth_in_color(const cv::Mat& ir_left, const cv::Mat& ir_right) const;
   cv::Mat undistort_color(const cv::Mat& bgr) const;
+  // Retro-reflective markers: bright round blobs found in both full-resolution
+  // IR images, matched along rectified rows and triangulated. Points are in
+  // millimetres in the undistorted colour frame, like depth_in_color.
+  std::vector<cv::Point3f> markers_in_color(const cv::Mat& ir_left, const cv::Mat& ir_right) const;
 
  private:
   cv::Size size_, scaled_;
@@ -128,8 +145,10 @@ class StereoDepth {
   cv::Mat map_l1_, map_l2_, map_r1_, map_r2_, map_c1_, map_c2_;
   cv::Mat mask_l_, mask_r_;
   cv::Mat color_K_;
+  cv::Mat K_l_, D_l_, R1_, P1_, K_r_, D_r_, R2_, P2_;  // full-resolution rectification, for marker points
   cv::Matx33d R_rect_to_color_;
   cv::Vec3d T_rect_to_color_;
+  std::shared_ptr<detail::WindowMatcher> tiled_;  // GPU matcher with a bounded window (Cuda)
 };
 
 }  // namespace einstar

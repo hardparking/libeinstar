@@ -2,6 +2,7 @@
 
 #include <libusb.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -448,9 +449,13 @@ Status Device::set_trigger_counts(unsigned mono, unsigned rgb) {
   return Ok{};
 }
 
-Status Device::start_scanning(std::uint32_t trigger_period) {
-  if (Status s = set_trigger_counts(1, 1); !s) return s;
+Status Device::start_scanning(std::uint32_t trigger_period, unsigned mono, unsigned rgb) {
+  if (Status s = set_trigger_counts(mono, rgb); !s) return s;
   return set_trigger_period(trigger_period);
+}
+
+Status Device::start_scanning(const ScanSettings& settings, std::uint32_t trigger_period) {
+  return start_scanning(trigger_period, settings.mono_triggers, settings.rgb_triggers);
 }
 
 Status Device::stop_scanning() { return set_trigger_counts(0, 0); }
