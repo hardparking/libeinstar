@@ -5,6 +5,9 @@ An open-source userspace driver for the SHINING 3D Einstar handheld scanner
 3D-scanning software. The first integration target is
 [RTAB-Map](https://github.com/introlab/rtabmap).
 
+This is an independent open-source project. It is not affiliated with, endorsed
+by or supported by SHINING 3D.
+
 **Status: tested on hardware.** The protocol was reconstructed from static
 analysis of EXStar 3.1.3 and EXStar's own runtime logs, then checked against a
 real Einstar (firmware `EinScan10_01_SC130_FX3_V2.14_FPGA_V3.7_EN`) on macOS:
@@ -81,6 +84,11 @@ RTAB-Map master `8cd2f81`. Apply it with
 This project contains no SHINING 3D code, binaries or firmware. Protocol
 knowledge comes from observing the vendor software's behaviour, for
 interoperability. Do not commit vendor binaries or personal calibration files.
+
+## Trademarks
+
+EINSTAR and SHINING 3D are trademarks of SHINING 3D Tech Co., Ltd. They are used
+here only to say which scanner this software works with.
 
 ## License
 
