@@ -103,6 +103,26 @@ TEST(device_retries_bad_replies_up_to_five_times) {
   CHECK(bad.scanner->received().size() == 1 + 5);
 }
 
+// A reply that arrives after the host gave up on it must not be taken for
+// the next command's: every later command would then read its predecessor's.
+TEST(device_recovers_from_late_replies) {
+  OpenOptions options;
+  options.allow_writes = true;
+  auto o = open_fake(options);
+  if (!o.device) return;
+  for (int late : {1, 3}) {
+    o.scanner->late_replies = late;
+    CHECK(o.device->set_exposure_us(0, 3000).ok());
+    CHECK(o.device->set_exposure_us(1, 2000).ok());
+    auto left = o.device->exposure_us(1);
+    CHECK(left.ok() && left.value() == 2000);
+    // Back in step: one command, one request.
+    const auto before = o.scanner->received().size();
+    CHECK(o.device->stop_scanning().ok());
+    CHECK(o.scanner->received().size() == before + 2);
+  }
+}
+
 TEST(device_mask_option_matches_a_masking_scanner) {
   OpenOptions masked;
   masked.mask_commands = true;
@@ -135,6 +155,17 @@ TEST(device_start_and_stop_scanning_follow_vendor_sequence) {
   CHECK(rx[3].opcode == 0x40);
   CHECK(rx[4].opcode == 0x49 && rx[4].payload == be32(200000));
   CHECK(rx[5].opcode == 0x41 && rx[5].payload == std::vector<std::uint8_t>{0x00});
+}
+
+TEST(device_lights_off_tries_every_light) {
+  OpenOptions options;
+  options.allow_writes = true;
+  auto o = open_fake(options);
+  if (!o.device) return;
+  const auto before = o.scanner->received().size();
+  o.scanner->corrupt_replies = 5;  // the first light's command fails for good
+  CHECK(!o.device->lights_off().ok());
+  CHECK(o.scanner->received().size() == before + 5 + 2);
 }
 
 TEST(device_reads_custom_info_across_pages) {

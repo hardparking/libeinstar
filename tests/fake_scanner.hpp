@@ -37,6 +37,7 @@ class FakeScanner final : public Transport {
   bool require_mask = false;
   int corrupt_replies = 0;  // corrupt the packet id of the next N replies
   std::vector<std::vector<std::uint8_t>> pages;  // 4 KiB each
+  int late_replies = 0;  // the host gives up on the next N replies, which then arrive late
 
   std::vector<ReceivedCommand> received() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -70,6 +71,10 @@ class FakeScanner final : public Transport {
     }
     if (ep == kEpCommandIn) {
       if (interrupt_replies_.empty()) return kTransferTimeout;
+      if (late_replies > 0) {
+        --late_replies;
+        return kTransferTimeout;
+      }
       auto reply = std::move(interrupt_replies_.front());
       interrupt_replies_.pop_front();
       transferred = std::min(length, reply.size());

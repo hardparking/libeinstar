@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <random>
 
 namespace einstar {
@@ -15,11 +17,129 @@ Error usb_error(const char* what, int rc) {
   return {ErrorCode::UsbError, std::string(what) + ": " + libusb_error_name(rc)};
 }
 
+// Keeps many bulk IN transfers queued in the kernel. The scanner has little
+// buffering and paces its trigger by how fast the host reads, so with one
+// read at a time every delay on a busy computer slowed its frame rate.
+class ReadQueue {
+ public:
+  ReadQueue(libusb_context* ctx, libusb_device_handle* handle, std::uint8_t endpoint, std::size_t size)
+      : ctx_(ctx), slots_(kTransfers) {
+    for (Slot& s : slots_) {
+      s.owner = this;
+      s.data.resize(size);
+      s.transfer = libusb_alloc_transfer(0);
+      if (!s.transfer) continue;
+      libusb_fill_bulk_transfer(s.transfer, handle, endpoint, s.data.data(), static_cast<int>(size), &ReadQueue::done,
+                                &s, 0);
+    }
+    events_ = std::thread([this] {
+      while (!quit_) {
+        timeval tv{0, 100000};
+        libusb_handle_events_timeout_completed(ctx_, &tv, nullptr);
+      }
+    });
+    start();
+  }
+  ~ReadQueue() {
+    cancel();
+    quit_ = true;
+    libusb_interrupt_event_handler(ctx_);
+    events_.join();
+    for (Slot& s : slots_) libusb_free_transfer(s.transfer);
+  }
+  bool running() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return pending_ > 0 || !ready_.empty();
+  }
+  void start() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    cancelling_ = false;
+    // Fewer than all is fine: usbfs memory is limited and shared.
+    for (Slot& s : slots_)
+      if (!submit(s)) break;
+  }
+  // Takes back all transfers and drops their data.
+  void cancel() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    cancelling_ = true;
+    for (Slot& s : slots_)
+      if (s.submitted) libusb_cancel_transfer(s.transfer);
+    changed_.wait(lock, [&] { return pending_ == 0; });
+    ready_.clear();
+  }
+  int next(std::uint8_t* data, std::size_t length, std::size_t& transferred, unsigned timeout_ms) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    transferred = 0;
+    if (!changed_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                           [&] { return !ready_.empty() || pending_ == 0; }))
+      return LIBUSB_ERROR_TIMEOUT;
+    if (ready_.empty()) return LIBUSB_ERROR_IO;  // nothing queued any more: the caller restarts the queue
+    Slot& s = *ready_.front();
+    ready_.pop_front();
+    const int status = to_error(s.transfer->status);
+    if (status == LIBUSB_SUCCESS) {
+      transferred = std::min(length, static_cast<std::size_t>(s.transfer->actual_length));
+      std::copy_n(s.data.begin(), transferred, data);
+    }
+    submit(s);
+    return status;
+  }
+
+ private:
+  // About one frame set (three images of 32 transfers), 5 MB of usbfs's
+  // default 16 MB.
+  static constexpr int kTransfers = 128;
+  struct Slot {
+    ReadQueue* owner = nullptr;
+    libusb_transfer* transfer = nullptr;
+    std::vector<std::uint8_t> data;
+    bool submitted = false;
+  };
+  bool submit(Slot& s) {
+    if (!s.transfer || s.submitted || libusb_submit_transfer(s.transfer) != 0) return false;
+    s.submitted = true;
+    ++pending_;
+    return true;
+  }
+  static int to_error(libusb_transfer_status status) {
+    switch (status) {
+      case LIBUSB_TRANSFER_COMPLETED: return LIBUSB_SUCCESS;
+      case LIBUSB_TRANSFER_TIMED_OUT: return LIBUSB_ERROR_TIMEOUT;
+      case LIBUSB_TRANSFER_STALL: return LIBUSB_ERROR_PIPE;
+      case LIBUSB_TRANSFER_NO_DEVICE: return LIBUSB_ERROR_NO_DEVICE;
+      case LIBUSB_TRANSFER_OVERFLOW: return LIBUSB_ERROR_OVERFLOW;
+      default: return LIBUSB_ERROR_IO;
+    }
+  }
+  // May run on any thread that waits for a libusb transfer, so it only
+  // queues the result.
+  static void LIBUSB_CALL done(libusb_transfer* t) {
+    Slot& s = *static_cast<Slot*>(t->user_data);
+    ReadQueue& q = *s.owner;
+    std::lock_guard<std::mutex> lock(q.mutex_);
+    s.submitted = false;
+    --q.pending_;
+    if (!q.cancelling_) q.ready_.push_back(&s);
+    q.changed_.notify_all();
+  }
+
+  libusb_context* ctx_;
+  std::vector<Slot> slots_;
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  std::deque<Slot*> ready_;  // completed, oldest first
+  int pending_ = 0;
+  bool cancelling_ = false;
+  std::atomic<bool> quit_{false};
+  std::thread events_;
+};
+
 // libusb-backed transport; owns the context and the claimed interface.
 class LibusbTransport final : public Transport {
  public:
   LibusbTransport(libusb_context* ctx, libusb_device_handle* handle) : ctx_(ctx), handle_(handle) {}
   ~LibusbTransport() override {
+    queue_.reset();
     if (handle_) {
       libusb_release_interface(handle_, kInterface);
       libusb_close(handle_);
@@ -40,12 +160,32 @@ class LibusbTransport final : public Transport {
     transferred = static_cast<std::size_t>(got);
     return rc;
   }
-  void clear_halt(std::uint8_t ep) override { libusb_clear_halt(handle_, ep); }
+  void clear_halt(std::uint8_t ep) override {
+    // Not allowed while transfers are pending on the endpoint.
+    const bool streaming = queue_ && ep == queue_endpoint_;
+    if (streaming) queue_->cancel();
+    libusb_clear_halt(handle_, ep);
+    if (streaming) queue_->start();
+  }
+  void begin_stream(std::uint8_t ep, std::size_t size) override {
+    queue_endpoint_ = ep;
+    queue_ = std::make_unique<ReadQueue>(ctx_, handle_, ep, size);
+    if (!queue_->running()) queue_.reset();  // nothing could be queued: read one at a time
+  }
+  int stream_transfer(std::uint8_t ep, std::uint8_t* data, std::size_t length, std::size_t& transferred,
+                      unsigned timeout_ms) override {
+    if (!queue_) return bulk_transfer(ep, data, length, transferred, timeout_ms);
+    return queue_->next(data, length, transferred, timeout_ms);
+  }
+  void end_stream(std::uint8_t) override { queue_.reset(); }
   std::string describe(int status) const override { return libusb_error_name(status); }
 
  private:
   libusb_context* ctx_;
   libusb_device_handle* handle_;
+  // Used by the thread that streams only.
+  std::unique_ptr<ReadQueue> queue_;
+  std::uint8_t queue_endpoint_ = 0;
 };
 
 std::string product_string(libusb_device* dev, const libusb_device_descriptor& d) {
@@ -57,6 +197,9 @@ std::string product_string(libusb_device* dev, const libusb_device_descriptor& d
   libusb_close(h);
   return n > 0 ? std::string(reinterpret_cast<char*>(buf), static_cast<std::size_t>(n)) : std::string{};
 }
+
+// Replies to earlier commands read past while waiting for the current one's.
+constexpr int kMaxStaleReplies = 8;
 
 // The Einstar's USB product string is "SHINING-CAM" (observed); EXStar's
 // "EINSCAN10" check applies to the name returned by the device protocol.
@@ -236,15 +379,24 @@ Result<std::vector<std::uint8_t>> Device::transact(Command c, ByteView payload) 
     std::size_t got = 0;
     int rc = transport_->interrupt_transfer(kEpCommandOut, wire.data(), wire.size(), got, options_.timeout_ms);
     if (rc == kTransferOk) {
-      std::vector<std::uint8_t> reply(1024, 0);
-      rc = transport_->interrupt_transfer(kEpCommandIn, reply.data(), reply.size(), got, options_.timeout_ms);
-      if (rc == kTransferOk) {
+      // A reply with another id belongs to an earlier command that was given
+      // up on. Read past it: sending again instead would leave every later
+      // command reading its predecessor's reply.
+      bool stale = false;
+      for (int read = 0; read < kMaxStaleReplies; ++read) {
+        std::vector<std::uint8_t> reply(1024, 0);
+        rc = transport_->interrupt_transfer(kEpCommandIn, reply.data(), reply.size(), got, options_.timeout_ms);
+        if (rc != kTransferOk) {
+          if (!stale) last = transfer_error("command reply", rc);
+          break;
+        }
         reply.resize(got);
         if (options_.mask_commands) mask_decode(reply);
-        if (auto err = validate_reply(*req, reply); !err) return reply;
-        else last = {ErrorCode::BadReply, to_string(*err)};
-      } else {
-        last = transfer_error("command reply", rc);
+        const auto err = validate_reply(*req, reply);
+        if (!err) return reply;
+        last = {ErrorCode::BadReply, to_string(*err)};
+        stale = *err == ReplyError::IdMismatch;
+        if (!stale) break;
       }
     } else {
       last = transfer_error("command send", rc);
@@ -473,9 +625,11 @@ Status Device::apply(const ScanSettings& s) {
 }
 
 Status Device::lights_off() {
-  if (Status st = set_strobe_brightness(0, 0); !st) return st;
-  if (Status st = set_strobe_brightness(1, 0); !st) return st;
-  return set_laser_brightness(0);
+  // Turn off what can be, whatever fails; the first failure is reported.
+  const Status all[] = {set_strobe_brightness(0, 0), set_strobe_brightness(1, 0), set_laser_brightness(0)};
+  for (const Status& st : all)
+    if (!st) return st;
+  return Ok{};
 }
 
 Status Device::start_stream(FrameCallback cb, std::size_t frame_size) {
@@ -493,18 +647,21 @@ void Device::stop_stream() {
 void Device::stream_loop(FrameCallback cb, std::size_t frame_size) {
   FrameAssembler assembler(frame_size);
   std::vector<std::uint8_t> buf(kStreamPackageSize);
+  transport_->begin_stream(kEpStreamIn, buf.size());
   while (streaming_) {
     std::size_t got = 0;
-    const int rc = transport_->bulk_transfer(kEpStreamIn, buf.data(), buf.size(), got, 200);
+    const int rc = transport_->stream_transfer(kEpStreamIn, buf.data(), buf.size(), got, 200);
     if (rc == kTransferTimeout) continue;
     if (rc != kTransferOk) {
       transport_->clear_halt(kEpStreamIn);
       assembler.reset();
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));  // the scanner may be unplugged
       continue;
     }
     if (assembler.push(ByteView(buf.data(), got)) == StreamEvent::FrameComplete)
       cb(assembler.take());
   }
+  transport_->end_stream(kEpStreamIn);
 }
 
 }  // namespace einstar

@@ -23,6 +23,16 @@ class Transport {
   virtual int bulk_transfer(std::uint8_t endpoint, std::uint8_t* data, std::size_t length,
                             std::size_t& transferred, unsigned timeout_ms) = 0;
   virtual void clear_halt(std::uint8_t endpoint) = 0;
+  // Continuous reading of a bulk IN endpoint: between begin_stream and
+  // end_stream, stream_transfer returns its transfers in order, like
+  // bulk_transfer. A transport may keep reads queued so that the device never
+  // waits for the host; by default each is a bulk_transfer of its own.
+  virtual void begin_stream(std::uint8_t /*endpoint*/, std::size_t /*transfer_size*/) {}
+  virtual int stream_transfer(std::uint8_t endpoint, std::uint8_t* data, std::size_t length,
+                              std::size_t& transferred, unsigned timeout_ms) {
+    return bulk_transfer(endpoint, data, length, transferred, timeout_ms);
+  }
+  virtual void end_stream(std::uint8_t /*endpoint*/) {}
   virtual std::string describe(int status) const = 0;
 };
 
