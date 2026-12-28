@@ -2,6 +2,7 @@
 
 #include "sgbm.hpp"
 
+#include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 
 #include <algorithm>
@@ -89,7 +90,7 @@ cv::Rect2d rectified_bounds(const CameraIntrinsics& in, const cv::Mat& R, double
     const float x = static_cast<float>(i) * (size.width - 1) / n, y = static_cast<float>(i) * (size.height - 1) / n;
     border.insert(border.end(), {{x, 0.f}, {x, size.height - 1.f}, {0.f, y}, {size.width - 1.f, y}});
   }
-  const cv::Mat P = (cv::Mat_<double>(3, 3) << f, 0, 0, 0, f, 0, 0, 0, 1);
+  const cv::Matx33d P(f, 0, 0, 0, f, 0, 0, 0, 1);
   cv::undistortPoints(border, rect, camera_matrix(in), distortion_coeffs(in), R, P);
   return cv::boundingRect(rect);
 }
